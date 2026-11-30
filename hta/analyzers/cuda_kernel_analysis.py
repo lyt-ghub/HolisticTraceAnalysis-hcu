@@ -2,7 +2,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-import os
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -165,9 +164,8 @@ class CudaKernelAnalysis:
         Returns:
             patterns_df (pd.DataFrame): a dataframe with all patterns and their frequencies
         """
-        output_file = os.path.join(
-            str(Path(output_dir)), "overlaid_" + t.trace_files[rank].split("/")[-1]
-        )
+        trace_filename = Path(t.trace_files[rank]).name
+        output_file = str(Path(output_dir) / f"overlaid_{trace_filename}")
 
         sym_table = t.symbol_table.get_sym_table()
         patterns_result: Dict[str, List[Union[int, str, List[int]]]] = defaultdict(list)
