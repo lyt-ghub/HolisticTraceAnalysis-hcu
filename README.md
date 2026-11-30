@@ -1,18 +1,21 @@
-[![CircleCI](https://circleci.com/gh/facebookresearch/HolisticTraceAnalysis.svg?style=shield)](https://app.circleci.com/pipelines/github/facebookresearch/HolisticTraceAnalysis)
-[![codecov](https://codecov.io/github/facebookresearch/holistictraceanalysis/branch/main/graph/badge.svg?token=R44P6M3RJN)](https://codecov.io/github/facebookresearch/holistictraceanalysis)
-[![Docs](https://readthedocs.org/projects/hta/badge/?version=latest)](https://hta.readthedocs.io/en/latest/?badge=latest)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/main/LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/main/CONTRIBUTING.md)
+# HolisticTraceAnalysis-hcu
 
-# Holistic Trace Analysis
+[简体中文](README.zh-CN.md)
 
-Holistic Trace Analysis (HTA), is a performance analysis tool to identify performance bottlenecks in
-distributed training workloads. HTA achieves this by analyzing traces collected through the [PyTorch
-Profiler](https://github.com/pytorch/kineto) a.k.a. Kineto.
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+HolisticTraceAnalysis-hcu is an HCU adaptation of Meta's
+[Holistic Trace Analysis](https://github.com/facebookresearch/HolisticTraceAnalysis).
+It analyzes saved PyTorch Profiler traces from training and inference. The HCU
+adaptation adds editable Excel reports, training-stage and inference-phase
+charts, and cross-stream wait analysis using DTK `hipprof` traces.
+
+Start with [installation and the first Excel report](#installation-and-quick-start).
 
 ## Features
 
-HTA provides the following features:
+The original HTA analysis APIs remain available. Their names and the features
+below follow upstream HTA terminology.
 
 1. __Temporal Breakdown__ - Breakdown of time taken by the GPUs in terms of time spent in
    computation, communication, memory events, and idle time across all ranks.
@@ -35,9 +38,11 @@ HTA provides the following features:
    performance measurements from kernels to PyTorch operators roofline analysis can be performed and
    kernels can be optimized.
 
-## Installation
+## Installation and quick start
 
-HTA runs on Linux and Mac with Python >= 3.10.
+Use Python 3.10 or newer. The HCU trace collection examples use Linux with
+DTK. On Windows, offline Excel export, critical-path trace export, and
+frequent kernel sequence overlay export have been verified with saved traces.
 
 ### Setup a Conda environment (optional)
 
@@ -45,7 +50,7 @@ See [here](https://docs.conda.io/en/latest/miniconda.html) to install Miniconda.
 
 Create the environment `env_name`
 ``` bash
-conda create -n env_name
+conda create -n env_name python=3.12 pip
 ```
 
 Activate the environment
@@ -58,25 +63,29 @@ Deactivate the environment
 conda deactivate
 ```
 
-### Install using PyPI (stable)
+### Install the HCU adaptation from source
 
-```
-pip install HolisticTraceAnalysis
+```sh
+git clone --recurse-submodules https://github.com/lyt-ghub/HolisticTraceAnalysis-hcu.git
+cd HolisticTraceAnalysis-hcu
+python -m pip install -e ".[excel]"
 ```
 
-### Install from source
+### Generate your first Excel report
 
+```sh
+python -m hta.excel_report ./trace ./report/hta.xlsx
 ```
-git clone https://github.com/facebookresearch/HolisticTraceAnalysis.git
-cd HolisticTraceAnalysis
-git submodule update --init
-pip install -r requirements.txt
-pip install -e .
-```
+
+Replace `./trace` with one saved PyTorch Profiler `.json` or `.json.gz` file, or
+the directory containing the per-rank files from one run. Open `./report/hta.xlsx`
+and start on the **图表** sheet. See [Excel report options](#export-an-excel-report-with-charts)
+for training logs, throughput and comparing captures.
 
 ## Documentation
 
-Learn more about the features and the API from our [documentation](https://hta.readthedocs.io/en/latest/index.html).
+See the [upstream documentation](https://hta.readthedocs.io/en/latest/index.html)
+for the original HTA analysis APIs.
 
 ## Usage
 
@@ -113,7 +122,13 @@ idle_time_df = analyzer.get_idle_time_breakdown()
 comm_comp_overlap_df = analyzer.get_comm_comp_overlap()
 
 # Frequent CUDA kernel patterns
-frequent_patterns_df = analyzer.get_frequent_cuda_kernel_patterns(operator_name="aten::linear", output_dir="/new/trace/path")
+from pathlib import Path
+
+overlay_dir = Path("./report/overlays")
+overlay_dir.mkdir(parents=True, exist_ok=True)
+frequent_patterns_df = analyzer.get_frequent_cuda_kernel_sequences(
+    operator_name="aten::linear", output_dir=str(overlay_dir)
+)
 
 # CUDA kernel launch statistics
 cuda_launch_kernel_stats = analyzer.get_cuda_kernel_launch_stats()
@@ -132,12 +147,12 @@ ql_summary = analyzer.get_queue_length_summary()
 ```
 
 For a detailed demo run the `trace_analysis_demo` and `trace_diff_demo` notebooks in the examples folder.
+For the overlay example, use an operator present in the trace. HTA writes an
+`overlaid_` trace with the original extension into the output directory.
 
 #### Export an Excel report with charts
 
 ```sh
-pip install -e '.[excel]'
-python -m hta.excel_report ./trace ./report/hta.xlsx
 python -m hta.excel_report ./trace-a ./report/compare.xlsx --label baseline --compare ./trace-b --compare-label candidate
 ```
 
@@ -150,6 +165,20 @@ chart sheet groups total duration, call counts, and mean and maximum single-call
 durations for the same hotspot kernels. Use `--bucket-size` and
 `--compare-bucket-size` to show the configured Megatron bucket thresholds in the
 capture labels.
+
+Training reports show per-step activity when the trace contains CPU-side
+`ProfilerStep#N` markers. For stage charts, wrap the forward and loss computation,
+backward pass, and optimizer step with `torch.profiler.record_function` using
+the names below. These markers need to be recorded during trace collection.
+
+| Model | Forward and loss | Backward | Optimizer step |
+| --- | --- | --- | --- |
+| BERT | `BERT.forward_and_loss` | `BERT.backward` | `BERT.optimizer` |
+| ResNet50 | `ResNet50.forward` | `ResNet50.backward` | `ResNet50.optimizer` |
+
+The **训练阶段明细** sheet reports the CPU marker span and the sum of the HCU
+kernel durations matched to launches submitted within that span. The CPU and
+HCU timings can overlap.
 
 Pass `--training-log` with a Megatron text log, BERT DLLLogger JSON file, or
 ResNet50 text training log from the first capture's run to include training loss
@@ -168,15 +197,14 @@ requires request timestamps.
 The hotspot charts show up to eight kernels per
 rank and preserve full names in the source sheet. Capture timestamps retain
 fractional microseconds. The overlap rate is blank for ranks without measured
-communication. To export the separate Megatron-style CPU/device operator
-table, use the command below.
+communication. To export the separate Megatron-style CPU/HCU operator table,
+use `hta.megatron_profile` below.
 
 #### Export Megatron profiler traces to Excel
 
 ```sh
-pip install -e '.[excel]'
 python -m hta.megatron_analysis ./trace ./report
-python -m hta.megatron_profile /path/to/trace-directory /path/to/megatron_profile.xlsx
+python -m hta.megatron_profile ./trace ./report/megatron_profile.xlsx
 ```
 
 `hta.megatron_analysis` writes separate reports such as
@@ -186,11 +214,12 @@ python -m hta.megatron_profile /path/to/trace-directory /path/to/megatron_profil
 to export `gradient_bucket_overlap_comparison.xlsx` and its CSV version.
 `--label` and `--compare-label` set the names of the two captures.
 
-The command accepts one PyTorch Profiler Chrome trace (`.json` or `.json.gz`) or
-a directory of traces from the training job. It writes one worksheet per file
-with the Megatron profiler table headers. The report includes all recorded CPU
-operator and runtime activities and device kernels, copies, and sets in the trace
-window. Entries are grouped by name, event category, and recorded input shapes.
+Both commands accept one PyTorch Profiler Chrome trace (`.json` or `.json.gz`) or
+a directory of traces from the training job. `hta.megatron_profile` writes one
+worksheet per file with the Megatron profiler table headers. This workbook
+includes all recorded CPU operator and runtime activities and HCU kernels,
+copies, and sets in the trace window. Entries are grouped by name, event
+category, and recorded input shapes.
 Durations are numeric microseconds, and unrecorded input shapes are blank.
 
 Timing is reconstructed from the trace. CPU totals include nested operations,
@@ -207,16 +236,17 @@ training run. Enable PyTorch Profiler in Megatron as usual and run the training
 command under `hipprof`.
 
 ```sh
+mkdir -p ./run
 /opt/dtk/bin/hipprof --hip-trace --barrier --trace-args --follow-fork \
-  --output-type 0 -o /path/to/run/hipprof <megatron-training-command>
+  --output-type 0 -o ./run/hipprof <megatron-training-command>
 ```
 
 Generate one enriched trace per Rank and point `TraceAnalysis` to the directory
 of enriched traces. Pass all JSON files if `hipprof` split the capture.
 
 ```sh
-python -m hta.hip_sync /path/to/trace_rank0.json /path/to/run/hipprof*.json \
-  /path/to/enriched/trace_rank0.json
+mkdir -p ./enriched
+python -m hta.hip_sync ./trace/trace_rank0.json ./run/hipprof*.json ./enriched/trace_rank0.json
 ```
 
 The command uses process and thread IDs, runtime correlation IDs, and
@@ -265,14 +295,14 @@ If needed, a different logging file can be configured to use by modifying
 ```
 
 ## Contributing
-We welcome new contributions. If you plan to contribute new features or extensions, please first
-open an [issue](https://github.com/facebookresearch/HolisticTraceAnalysis/issues) and discuss the feature with
-us. To learn more about how to contribute, see our [contributing guidelines](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/main/CONTRIBUTING.md).
 
-Please let us know if you encounter a bug by filing an [issue](https://github.com/facebookresearch/HolisticTraceAnalysis/issues).
+Report issues with the HCU adaptation and Excel reporting here. [HCU repository issues](https://github.com/lyt-ghub/HolisticTraceAnalysis-hcu/issues)
 
-## The Team
-HTA is currently maintained by: [Xizhou Feng](https://github.com/fengxizhou), [Wei Sun](https://github.com/HugeEngine), [Chenguang Zhu](https://github.com/Chenguang-Zhu), [Yifan Liu](https://github.com/yifanliu112), [Louis Feng](https://github.com/louisfeng) and [Michael Au-Yeung](https://github.com/michaelay). Past contributors include [Brian Coutinho](https://github.com/briancoutinho), [Sung-Han Lin](https://github.com/sunghlin), and [Yuzhen Huang](https://github.com/Yuzhen11).
+For the original HTA features, contact the upstream project. [Upstream issues](https://github.com/facebookresearch/HolisticTraceAnalysis/issues) · [Upstream contribution guide](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/main/CONTRIBUTING.md)
+
+## Upstream HTA team
+
+Upstream maintainers include [Xizhou Feng](https://github.com/fengxizhou), [Wei Sun](https://github.com/HugeEngine), [Chenguang Zhu](https://github.com/Chenguang-Zhu), [Yifan Liu](https://github.com/yifanliu112), [Louis Feng](https://github.com/louisfeng) and [Michael Au-Yeung](https://github.com/michaelay). Past contributors include [Brian Coutinho](https://github.com/briancoutinho), [Sung-Han Lin](https://github.com/sunghlin), and [Yuzhen Huang](https://github.com/Yuzhen11).
 
 ## License
-Holistic Trace Analysis is licensed under the [MIT License](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/main/LICENSE).
+Holistic Trace Analysis is licensed under the [MIT License](LICENSE).
